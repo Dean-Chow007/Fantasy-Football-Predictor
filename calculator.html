@@ -50,6 +50,22 @@
     <p class="hint">One player per line: <strong>name, position, last year's points, injury risk %, ADP</strong>. Replace the sample data below with your own. Score = points &times; (1 &minus; injury risk).</p>
     <textarea id="data" rows="12"></textarea>
 
+    <h3>Load real NFL data from Sleeper</h3>
+    <div class="settings">
+      <label>Stats season <input type="number" id="season" placeholder="auto"></label>
+      <label>Scoring
+        <select id="scoring" style="padding:0.4rem;font-size:1rem;margin-top:0.25rem">
+          <option value="pts_ppr">PPR</option>
+          <option value="pts_half_ppr">Half PPR</option>
+          <option value="pts_std">Standard</option>
+        </select>
+      </label>
+      <label>Default injury risk % <input type="number" id="defInj" value="10" min="0" max="100"></label>
+      <label>Players to load <input type="number" id="topN" value="150" min="20" max="400"></label>
+    </div>
+    <button id="load" type="button">Load players from Sleeper</button>
+    <p id="status" class="hint"></p>
+
     <button id="run">Calculate Draft Order</button>
 
     <div id="output"></div>
@@ -200,6 +216,63 @@ Sample TE 4, TE, 150, 20, 24`;
       }
     }
 
+    async function loadSleeper() {
+      const status = $('status');
+      const btn = $('load');
+      btn.disabled = true;
+      try {
+        status.textContent = 'Getting the current NFL season...';
+        const state = await (await fetch('https://api.sleeper.app/v1/state/nfl')).json();
+        const season = parseInt($('season').value) || parseInt(state.season);
+        const key = $('scoring').value;
+        const topN = parseInt($('topN').value) || 150;
+        const defInj = parseFloat($('defInj').value) || 0;
+
+        status.textContent = 'Loading player list (this file is large, give it a few seconds)...';
+        const playersRes = await fetch('https://api.sleeper.app/v1/players/nfl');
+        if (!playersRes.ok) throw new Error('Player list request failed (' + playersRes.status + ').');
+        const players = await playersRes.json();
+
+        status.textContent = 'Loading ' + season + ' season stats...';
+        const statsRes = await fetch('https://api.sleeper.com/stats/nfl/' + season + '?season_type=regular');
+        if (!statsRes.ok) throw new Error('Stats request failed (' + statsRes.status + ').');
+        const raw = await statsRes.json();
+        const entries = Array.isArray(raw) ? raw.map(x => [x.player_id, x]) : Object.entries(raw);
+
+        const allowed = ['QB', 'RB', 'WR', 'TE'];
+        const rows = [];
+        for (const [pid, item] of entries) {
+          const p = players[pid];
+          if (!p || !allowed.includes(p.position)) continue;
+          const stats = (item && item.stats) ? item.stats : item;
+          const pts = parseFloat(stats && stats[key]);
+          if (!pts || pts <= 0) continue;
+          const name = (p.full_name || ((p.first_name || '') + ' ' + (p.last_name || ''))).replace(/,/g, '').trim();
+          rows.push({ name, pos: p.position, pts, rank: p.search_rank });
+        }
+        if (!rows.length) throw new Error('No players with stats came back for ' + season + '. Try a different season.');
+
+        rows.sort((a, b) => b.pts - a.pts);
+        const top = rows.slice(0, topN);
+        // Sleeper's search_rank (lower = more popular) stands in for ADP; fall back to points order.
+        const hasRank = top.every(r => typeof r.rank === 'number' && r.rank < 9999999);
+        const ordered = hasRank ? [...top].sort((a, b) => a.rank - b.rank) : top;
+        ordered.forEach((r, i) => { r.adp = i + 1; });
+
+        $('data').value = top
+          .map(r => [r.name, r.pos, r.pts.toFixed(1), defInj, r.adp].join(', '))
+          .join('\n');
+        status.textContent = 'Loaded ' + top.length + ' players (' + season + ' season). '
+          + (hasRank ? 'ADP is estimated from Sleeper\'s player ranking. ' : 'ADP is estimated from points rank. ')
+          + 'Injury risk is set to the default for everyone; edit it per player in the box above.';
+      } catch (e) {
+        status.textContent = 'Could not load from Sleeper: ' + e.message + ' You can still paste data into the box above.';
+      } finally {
+        btn.disabled = false;
+      }
+    }
+
+    $('load').addEventListener('click', loadSleeper);
     $('run').addEventListener('click', run);
   </script>
 </body>
